@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASM-STRIKE :: Shooter 3D en Ensamblador x86_64</title>
+  <link rel="stylesheet" href="/style.css" />
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <!-- Damage & Kill Feedback -->
+  <div id="damage-vignette"></div>
+  <div id="respawn-banner" class="hidden">
+    <div class="respawn-title">ELIMINADO</div>
+    <div class="respawn-sub" id="respawn-by">Reapareciendo...</div>
+  </div>
+
+  <!-- In-Game HUD -->
+  <div id="hud" class="hidden">
+    <div class="hud-top">
+      <div class="score-pill">
+        <div class="score-team red">
+          <span class="team-dot"></span>
+          <span>ROJO</span>
+          <strong id="score-red">0</strong>
+        </div>
+        <div class="score-center">
+          <span id="hud-map-name">ALMACÉN TÁCTICO</span>
+          <span class="asm-chip">x86_64 ASM · :7777</span>
+        </div>
+        <div class="score-team blue">
+          <strong id="score-blue">0</strong>
+          <span>AZUL</span>
+          <span class="team-dot"></span>
+        </div>
+      </div>
+
+      <div class="telemetry">
+        <div><span>ASM REQS</span> <strong id="stat-reqs">0</strong></div>
+        <div><span>PING</span> <strong id="stat-ping">0 ms</strong></div>
+        <div><span>JUGADORES</span> <strong id="stat-players">1</strong></div>
+      </div>
+    </div>
+
+    <div id="killfeed"></div>
+
+    <!-- Crosshair -->
+    <div id="crosshair">
+      <span class="ch-line ch-top"></span>
+      <span class="ch-line ch-bottom"></span>
+      <span class="ch-line ch-left"></span>
+      <span class="ch-line ch-right"></span>
+      <span class="ch-dot"></span>
+      <div id="hitmarker"></div>
+    </div>
+
+    <div class="hud-bottom">
+      <div class="hud-card hp-card">
+        <div class="hud-label">
+          <span id="hud-team-badge" class="badge red">ROJO</span>
+          <span id="hud-player-name">Soldier</span>
+        </div>
+        <div class="hp-row">
+          <span class="hp-num" id="hud-hp">100</span>
+          <div class="hp-bar-bg">
+            <div class="hp-bar-fill" id="hud-hp-bar"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-controls-hint">
+        <span><kbd>WASD</kbd> Mover</span>
+        <span><kbd>SHIFT</kbd> Sprint</span>
+        <span><kbd>ESPACIO</kbd> Saltar</span>
+        <span><kbd>R</kbd> Recargar</span>
+        <span><kbd>TAB</kbd> Marcador</span>
+        <span><kbd>ESC</kbd> Menú / Mapas</span>
+      </div>
+
+      <div class="hud-card ammo-card">
+        <div class="hud-label">RIFLE TÁCTICO M4-ASM</div>
+        <div class="ammo-row">
+          <span class="ammo-current" id="hud-ammo">30</span>
+          <span class="ammo-sep">/</span>
+          <span class="ammo-max">30</span>
+        </div>
+        <div id="reload-msg" class="reload-msg hidden">RECARGANDO...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB Scoreboard -->
+  <div id="scoreboard" class="hidden">
+    <div class="sb-panel">
+      <div class="sb-header">
+        <h3>MARCADOR DE PARTIDA</h3>
+        <span id="sb-map-label">Almacén Táctico</span>
+      </div>
+      <div class="sb-grid">
+        <div class="sb-col">
+          <div class="sb-col-title red">EQUIPO ROJO (<span id="sb-red-total">0</span>)</div>
+          <div id="sb-red-list"></div>
+        </div>
+        <div class="sb-col">
+          <div class="sb-col-title blue">EQUIPO AZUL (<span id="sb-blue-total">0</span>)</div>
+          <div id="sb-blue-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lobby / Pause Overlay -->
+  <div id="lobby">
+    <div class="lobby-card">
+      <div class="lobby-header">
+        <div>
+          <div class="eyebrow">SERVIDOR MULTIJUGADOR EN ENSAMBLADOR PURO</div>
+          <h1>ASM-STRIKE <span class="accent">3D</span></h1>
+        </div>
+        <div class="server-pill">
+          <span class="pulse-dot"></span>
+          <span>x86_64 ELF · ~9.6 KB · Puerto 7777</span>
+        </div>
+      </div>
+
+      <div class="lobby-grid">
+        <div class="lobby-section">
+          <label class="field-label" for="input-name">TU NOMBRE EN COMBATE</label>
+          <input id="input-name" type="text" maxlength="14" placeholder="Ej. Comandante" value="Dani" />
+
+          <label class="field-label">ELIGE EQUIPO</label>
+          <div class="team-selector">
+            <button type="button" class="team-btn red active" data-team="0">
+              <strong>EQUIPO ROJO</strong>
+              <span>Fuerza Alpha</span>
+            </button>
+            <button type="button" class="team-btn blue" data-team="1">
+              <strong>EQUIPO AZUL</strong>
+              <span>Escuadrón Bravo</span>
+            </button>
+          </div>
+
+          <label class="field-label">BOTS TÁCTICOS (IA)</label>
+          <div class="bot-selector">
+            <button type="button" class="bot-btn" data-bots="0">Solo humanos</button>
+            <button type="button" class="bot-btn active" data-bots="3">3v3 Bots</button>
+            <button type="button" class="bot-btn" data-bots="5">5v5 Caos</button>
+          </div>
+        </div>
+
+        <div class="lobby-section">
+          <label class="field-label">SELECCIONA ESCENARIO 3D (EXTENSIBLE EN <code>maps.js</code>)</label>
+          <div id="map-list" class="map-list"></div>
+        </div>
+      </div>
+
+      <div class="lobby-footer">
+        <div class="lobby-stats">
+          <span>Servidor ASM activo: <strong id="lobby-uptime">0s</strong></span>
+          <span>Peticiones atendidas: <strong id="lobby-reqs">0</strong></span>
+          <span>En línea: <strong id="lobby-online">0</strong></span>
+        </div>
+        <button id="btn-play" class="btn-play">DESPLEGAR EN PARTIDA</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/maps.js"></script>
+  <script src="/game.js"></script>
+</body>
+</html>
