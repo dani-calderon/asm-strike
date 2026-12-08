@@ -782,19 +782,8 @@
       if (entity.isBot) {
         damageBot(entity, dmg, state.name, state.team, isHead);
       } else if (entity.isRemote) {
-        // Send authoritative hit to x86_64 Assembly Server!
-        fetch('/api/hit', {
-          method: 'POST',
-          body: `${state.playerId}|${entity.id}|${dmg}`
-        })
-          .then(r => r.text())
-          .then(txt => {
-            const parts = txt.trim().split('|');
-            if (parts[2] === '1') {
-              addKillFeed(state.name, state.team, entity.name, entity.team, isHead);
-            }
-          })
-          .catch(() => {});
+        // Send authoritative hit over persistent WebSocket to x86_64 Assembly Server!
+        wsSend(`H|${entity.id}|${dmg}`);
       }
     }
 
@@ -897,7 +886,7 @@
     document.getElementById('hud-player-name').textContent = state.name;
 
     document.getElementById('stat-reqs').textContent = state.serverReqs;
-    document.getElementById('stat-ping').textContent = `${state.pingMs} ms`;
+    document.getElementById('stat-ping').textContent = ws && ws.readyState === WebSocket.OPEN ? 'WS 20Hz' : 'OFFLINE';
     document.getElementById('stat-players').textContent = 1 + remotePlayers.size + bots.length;
   }
 
@@ -925,9 +914,126 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Networking Loop (Talks directly to our 9.6 KB x86_64 Assembly Server!)
+  // Persistent WebSocket Client (Zero HTTP Polling During Gameplay!)
   // ---------------------------------------------------------------------------
+  let ws = null;
+  let lastSentPos = '';
+
+  function wsSend(msg) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(msg);
+    }
+  }
+
+  function connectWebSocket() {
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+
+    ws.onopen = () => {
+      wsSend(`J|${state.team}|${state.name}`);
+      wsSend(`M|${state.mapId}`);
+      updateHUD();
+    };
+
+    ws.onmessage = (ev) => {
+      const text = String(ev.data || '').trim();
+      if (!text) return;
+
+      const lines = text.split('\n');
+      const parsedPlayers = [];
+      let sawSnapshot = false;
+
+      for (const line of lines) {
+        const parts = line.split('|');
+        const tag = parts[0];
+
+        if (tag === 'ID') {
+          state.playerId = Number(parts[1]);
+          const srvMap = parts[2];
+          if (srvMap && window.ASM_MAPS[srvMap] && srvMap !== state.mapId && !state.joined) {
+            loadMap(srvMap);
+          }
+        } else if (tag === 'K') {
+          // K|killerName|killerTeam|victimName|victimTeam
+          addKillFeed(parts[1] || '?', Number(parts[2]) || 0, parts[3] || '?', Number(parts[4]) || 0, false);
+        } else if (tag === 'META') {
+          sawSnapshot = true;
+          state.serverRedScore = Number(parts[1]) || 0;
+          state.serverBlueScore = Number(parts[2]) || 0;
+          state.serverReqs = Number(parts[3]) || 0;
+          const srvMap = parts[5];
+          if (srvMap && window.ASM_MAPS[srvMap] && srvMap !== state.mapId) {
+            loadMap(srvMap);
+            spawnBots();
+            respawnPlayer();
+          }
+        } else if (tag === 'P') {
+          const id = Number(parts[1]);
+          const team = Number(parts[2]);
+          const hp = Number(parts[3]);
+          const kills = Number(parts[4]);
+          const deaths = Number(parts[5]);
+          const name = parts[6] || 'Soldier';
+          const coords = (parts[7] || '0,2,0,0,0,1').split(',');
+
+          if (id === state.playerId) {
+            if (state.alive && hp < state.hp && hp > 0) {
+              state.hp = hp;
+              SFX.hurt();
+              damageVig.classList.add('flash');
+              setTimeout(() => damageVig.classList.remove('flash'), 180);
+            }
+            if (deaths > state.deaths) {
+              state.deaths = deaths;
+              respawnPlayer();
+            }
+            if (kills > state.kills) {
+              state.kills = kills;
+            }
+          } else {
+            parsedPlayers.push({
+              id, team, hp, kills, deaths, name,
+              x: Number(coords[0]) || 0,
+              y: Number(coords[1]) || 2,
+              z: Number(coords[2]) || 0,
+              yaw: Number(coords[3]) || 0,
+              pitch: Number(coords[4]) || 0,
+              alive: Number(coords[5])
+            });
+          }
+        }
+      }
+
+      if (sawSnapshot) {
+        syncRemotePlayers(parsedPlayers);
+        updateHUD();
+      }
+    };
+
+    ws.onclose = () => {
+      updateHUD();
+      if (state.joined) {
+        setTimeout(connectWebSocket, 1500);
+      }
+    };
+  }
+
+  // Send player position over the single open WebSocket at 20 Hz (only when changed!)
+  setInterval(() => {
+    if (!state.joined || !ws || ws.readyState !== WebSocket.OPEN) return;
+    const msg = `S|${state.pos.x.toFixed(2)},${state.pos.y.toFixed(2)},${state.pos.z.toFixed(2)},${state.yaw.toFixed(2)},${state.pitch.toFixed(2)},${state.alive ? 1 : 0}`;
+    if (msg !== lastSentPos) {
+      lastSentPos = msg;
+      ws.send(msg);
+    }
+  }, 50);
+
+  // Lobby stats: gentle 5-second refresh ONLY while in lobby (never during match!)
   async function fetchLobbyStats() {
+    if (state.joined) return;
     try {
       const res = await fetch('/api/stats');
       const txt = (await res.text()).trim();
@@ -941,81 +1047,7 @@
     } catch (_) {}
   }
 
-  let syncInFlight = false;
-  async function syncWithServer() {
-    if (!state.joined || state.playerId < 0 || syncInFlight) return;
-    syncInFlight = true;
-    const t0 = performance.now();
-    try {
-      const payload = `${state.playerId}|${state.pos.x.toFixed(2)},${state.pos.y.toFixed(2)},${state.pos.z.toFixed(2)},${state.yaw.toFixed(2)},${state.pitch.toFixed(2)},${state.alive ? 1 : 0}`;
-      const res = await fetch('/api/sync', { method: 'POST', body: payload });
-      const text = await res.text();
-      state.pingMs = Math.max(1, Math.round(performance.now() - t0));
-
-      const lines = text.trim().split('\n');
-      const parsedPlayers = [];
-
-      for (const line of lines) {
-        const parts = line.split('|');
-        if (parts[0] === 'META') {
-          state.serverRedScore = Number(parts[1]) || 0;
-          state.serverBlueScore = Number(parts[2]) || 0;
-          state.serverReqs = Number(parts[3]) || 0;
-          const srvMap = parts[5];
-          const srvHp = Number(parts[6]);
-          const srvKills = Number(parts[7]);
-          const srvDeaths = Number(parts[8]);
-
-          if (srvMap && window.ASM_MAPS[srvMap] && srvMap !== state.mapId) {
-            loadMap(srvMap);
-            spawnBots();
-            respawnPlayer();
-          }
-          // If hit by another human player on the server
-          if (state.alive && srvHp < state.hp && srvHp > 0) {
-            state.hp = srvHp;
-            SFX.hurt();
-            damageVig.classList.add('flash');
-            setTimeout(() => damageVig.classList.remove('flash'), 180);
-          }
-          if (srvDeaths > state.deaths) {
-            state.deaths = srvDeaths;
-            respawnPlayer();
-          }
-          if (srvKills > state.kills) {
-            state.kills = srvKills;
-          }
-        } else if (parts[0] === 'P') {
-          const coords = (parts[7] || '0,2,0,0,0,1').split(',');
-          parsedPlayers.push({
-            id: Number(parts[1]),
-            team: Number(parts[2]),
-            hp: Number(parts[3]),
-            kills: Number(parts[4]),
-            deaths: Number(parts[5]),
-            name: parts[6] || 'Soldier',
-            x: Number(coords[0]) || 0,
-            y: Number(coords[1]) || 2,
-            z: Number(coords[2]) || 0,
-            yaw: Number(coords[3]) || 0,
-            pitch: Number(coords[4]) || 0,
-            alive: Number(coords[5])
-          });
-        }
-      }
-
-      syncRemotePlayers(parsedPlayers);
-      updateHUD();
-    } catch (_) {
-    } finally {
-      syncInFlight = false;
-    }
-  }
-
-  setInterval(() => {
-    if (state.joined) syncWithServer();
-    else fetchLobbyStats();
-  }, 75);
+  setInterval(fetchLobbyStats, 5000);
 
   // ---------------------------------------------------------------------------
   // Lobby UI Setup (dynamically reads window.ASM_MAPS!)
@@ -1039,7 +1071,7 @@
       `;
       btn.addEventListener('click', () => {
         loadMap(m.id);
-        fetch('/api/map', { method: 'POST', body: m.id }).catch(() => {});
+        wsSend(`M|${m.id}`);
       });
       mapListEl.appendChild(btn);
     });
@@ -1061,27 +1093,19 @@
     });
   });
 
-  btnPlay.addEventListener('click', async () => {
+  btnPlay.addEventListener('click', () => {
     SFX.ensure();
     const rawName = (inputName.value || 'Soldier').trim().replace(/[|\r\n]/g, '').slice(0, 14) || 'Soldier';
     state.name = rawName;
 
-    // Register with x86_64 Assembly Server
-    try {
-      const res = await fetch('/api/join', {
-        method: 'POST',
-        body: `${state.team}|${state.name}`
-      });
-      const txt = (await res.text()).trim();
-      const parts = txt.split('|');
-      if (parts[0] !== 'FULL') {
-        state.playerId = Number(parts[0]);
-      }
-      // Push selected map to server
-      await fetch('/api/map', { method: 'POST', body: state.mapId });
-    } catch (_) {}
-
     state.joined = true;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      wsSend(`J|${state.team}|${state.name}`);
+      wsSend(`M|${state.mapId}`);
+    } else {
+      connectWebSocket();
+    }
+
     loadMap(state.mapId);
     spawnBots();
     respawnPlayer();
