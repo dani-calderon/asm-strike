@@ -452,73 +452,218 @@
   // ---------------------------------------------------------------------------
   function createSoldierMesh(team, name, entityRef) {
     const group = new THREE.Group();
-    const color = team === 0 ? 0xe8414f : 0x2e9bff;
-    const dark = 0x1c212c;
+    const teamColor = team === 0 ? 0xd93848 : 0x2584e8;
+    const teamGlow  = team === 0 ? 0xff4757 : 0x00d9ff;
 
-    const armorMat = new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.35 });
-    const darkMat  = new THREE.MeshStandardMaterial({ color: dark, roughness: 0.65, metalness: 0.3 });
-    const visorMat = new THREE.MeshStandardMaterial({ color: 0x00e5ff, emissive: 0x0088aa, emissiveIntensity: 0.7 });
+    const fatigueMat = new THREE.MeshStandardMaterial({ color: team === 0 ? 0x3b2c2e : 0x263242, roughness: 0.85, metalness: 0.08 });
+    const armorMat   = new THREE.MeshStandardMaterial({ color: 0x1e242e, roughness: 0.52, metalness: 0.42 });
+    const teamMat    = new THREE.MeshStandardMaterial({ color: teamColor, roughness: 0.42, metalness: 0.35 });
+    const bootMat    = new THREE.MeshStandardMaterial({ color: 0x14171c, roughness: 0.72, metalness: 0.2 });
+    const skinMat    = new THREE.MeshStandardMaterial({ color: 0x232730, roughness: 0.9, metalness: 0.05 }); // Tactical balaclava
+    const visorMat   = new THREE.MeshStandardMaterial({ color: teamGlow, emissive: teamGlow, emissiveIntensity: 0.85, roughness: 0.15, metalness: 0.8 });
+    const gunMat     = new THREE.MeshStandardMaterial({ color: 0x181c24, roughness: 0.4, metalness: 0.75 });
 
-    // Legs
-    const legGeo = new THREE.BoxGeometry(0.24, 0.78, 0.24);
-    const leftLeg = new THREE.Mesh(legGeo, darkMat);
-    leftLeg.position.set(-0.16, 0.39, 0);
-    leftLeg.castShadow = true;
-    leftLeg.userData = { entity: entityRef, isHead: false };
-    group.add(leftLeg);
+    const tagHit = (mesh, isHead = false) => {
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData = { entity: entityRef, isHead };
+      return mesh;
+    };
 
-    const rightLeg = new THREE.Mesh(legGeo, darkMat);
-    rightLeg.position.set(0.16, 0.39, 0);
-    rightLeg.castShadow = true;
-    rightLeg.userData = { entity: entityRef, isHead: false };
-    group.add(rightLeg);
+    // --- Articulated Legs (pivoted at hip y = 0.86) ---
+    function makeLeg(sideX) {
+      const hip = new THREE.Group();
+      hip.position.set(sideX, 0.86, 0);
 
-    // Torso
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.76, 0.34), armorMat);
-    torso.position.set(0, 1.16, 0);
-    torso.castShadow = true;
-    torso.userData = { entity: entityRef, isHead: false };
-    group.add(torso);
+      // Thigh
+      const thigh = tagHit(new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.10, 0.42, 10), fatigueMat));
+      thigh.position.set(0, -0.21, 0);
+      hip.add(thigh);
 
-    // Head (headshot hitbox!)
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), armorMat);
+      // Knee pad
+      const knee = tagHit(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.16), armorMat));
+      knee.position.set(0, -0.43, -0.04);
+      hip.add(knee);
+
+      // Shin
+      const shin = tagHit(new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.085, 0.36, 10), fatigueMat));
+      shin.position.set(0, -0.60, 0);
+      hip.add(shin);
+
+      // Tactical combat boot
+      const boot = tagHit(new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.16, 0.30), bootMat));
+      boot.position.set(0, -0.78, -0.05);
+      hip.add(boot);
+
+      return hip;
+    }
+
+    const leftLeg = makeLeg(-0.16);
+    const rightLeg = makeLeg(0.16);
+    group.add(leftLeg, rightLeg);
+
+    // --- Pelvis & Utility Belt ---
+    const pelvis = tagHit(new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.20, 0.28), fatigueMat));
+    pelvis.position.set(0, 0.90, 0);
+    group.add(pelvis);
+
+    const belt = tagHit(new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.09, 0.32), armorMat));
+    belt.position.set(0, 0.98, 0);
+    group.add(belt);
+
+    // Belt ammo pouches
+    [-0.18, 0.18].forEach(px => {
+      const pouch = tagHit(new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.13, 0.09), armorMat));
+      pouch.position.set(px, 0.97, -0.18);
+      group.add(pouch);
+    });
+
+    // --- Upper Torso & Armored Plate Carrier Vest ---
+    const chest = tagHit(new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.21, 0.56, 12), fatigueMat));
+    chest.scale.set(1.18, 1, 0.72);
+    chest.position.set(0, 1.28, 0);
+    group.add(chest);
+
+    const vest = tagHit(new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 0.34), armorMat));
+    vest.position.set(0, 1.29, 0);
+    group.add(vest);
+
+    // Team-colored ballistic chest plate & back plate
+    const frontPlate = tagHit(new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.30, 0.06), teamMat));
+    frontPlate.position.set(0, 1.31, -0.17);
+    group.add(frontPlate);
+
+    // Tactical Backpack + Radio Antenna
+    const pack = tagHit(new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.40, 0.18), armorMat));
+    pack.position.set(0, 1.29, 0.24);
+    group.add(pack);
+    const packStripe = tagHit(new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.08, 0.03), teamMat));
+    packStripe.position.set(0, 1.38, 0.34);
+    group.add(packStripe);
+    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.012, 0.45, 6), gunMat);
+    antenna.position.set(-0.12, 1.65, 0.26);
+    group.add(antenna);
+
+    // --- Shoulders & Articulated Arms gripping Rifle ---
+    const lShoulder = tagHit(new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), teamMat));
+    lShoulder.position.set(-0.32, 1.44, 0);
+    group.add(lShoulder);
+
+    const rShoulder = tagHit(new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), teamMat));
+    rShoulder.position.set(0.32, 1.44, 0);
+    group.add(rShoulder);
+
+    // Right arm (trigger arm)
+    const rUpperArm = tagHit(new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.072, 0.34, 8), fatigueMat));
+    rUpperArm.position.set(0.34, 1.28, -0.06);
+    rUpperArm.rotation.x = 0.55;
+    group.add(rUpperArm);
+
+    const rForearm = tagHit(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.06, 0.32, 8), fatigueMat));
+    rForearm.position.set(0.28, 1.18, -0.26);
+    rForearm.rotation.x = 1.42;
+    rForearm.rotation.z = 0.22;
+    group.add(rForearm);
+
+    // Left arm (supporting foregrip)
+    const lUpperArm = tagHit(new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.072, 0.34, 8), fatigueMat));
+    lUpperArm.position.set(-0.32, 1.28, -0.10);
+    lUpperArm.rotation.x = 0.72;
+    lUpperArm.rotation.z = -0.22;
+    group.add(lUpperArm);
+
+    const lForearm = tagHit(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.06, 0.36, 8), fatigueMat));
+    lForearm.position.set(-0.10, 1.18, -0.34);
+    lForearm.rotation.x = 1.48;
+    lForearm.rotation.z = -0.68;
+    group.add(lForearm);
+
+    // --- Head, Balaclava, Combat Helmet, Ear-Pro & Glowing Tactical Goggles (HEADSHOT HITBOX) ---
+    const neck = tagHit(new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.14, 10), skinMat), true);
+    neck.position.set(0, 1.60, 0);
+    group.add(neck);
+
+    const head = tagHit(new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 12), skinMat), true);
+    head.scale.set(0.95, 1.08, 1.02);
     head.position.set(0, 1.76, 0);
-    head.castShadow = true;
-    head.userData = { entity: entityRef, isHead: true };
     group.add(head);
 
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.13, 0.05), visorMat);
-    visor.position.set(0, 1.78, -0.2);
-    visor.userData = { entity: entityRef, isHead: true };
+    // Rounded Tactical Combat Helmet
+    const helmet = tagHit(new THREE.Mesh(new THREE.SphereGeometry(0.215, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.62), teamMat), true);
+    helmet.position.set(0, 1.78, 0.01);
+    group.add(helmet);
+
+    // Helmet rim / NVG mount
+    const nvgMount = tagHit(new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.07), armorMat), true);
+    nvgMount.position.set(0, 1.88, -0.20);
+    group.add(nvgMount);
+
+    // Tactical Goggles / Visor
+    const visor = tagHit(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.09, 0.10), visorMat), true);
+    visor.position.set(0, 1.78, -0.15);
     group.add(visor);
 
-    // Gun held in front
-    const gun = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.62), darkMat);
-    gun.position.set(0.34, 1.18, -0.32);
-    group.add(gun);
+    // Comms Ear-Pro Headset
+    [-0.19, 0.19].forEach(ex => {
+      const ear = tagHit(new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.05, 10), armorMat), true);
+      ear.rotation.z = Math.PI / 2;
+      ear.position.set(ex, 1.76, 0.01);
+      group.add(ear);
+    });
 
-    // Floating Nameplate
+    // --- Detailed 3D Assault Rifle ---
+    const rifle = new THREE.Group();
+    rifle.position.set(0.18, 1.20, -0.34);
+    const rBody = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.10, 0.46), gunMat);
+    rifle.add(rBody);
+    const rBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.36, 8), gunMat);
+    rBarrel.rotation.x = Math.PI / 2;
+    rBarrel.position.set(0, 0.015, -0.38);
+    rifle.add(rBarrel);
+    const rMag = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.18, 0.08), gunMat);
+    rMag.position.set(0, -0.12, -0.05);
+    rMag.rotation.x = 0.2;
+    rifle.add(rMag);
+    const rScope = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.16, 8), armorMat);
+    rScope.rotation.x = Math.PI / 2;
+    rScope.position.set(0, 0.08, 0.02);
+    rifle.add(rScope);
+    group.add(rifle);
+
+    // --- Floating Nameplate + Live HP Bar ---
     const labelCanvas = document.createElement('canvas');
     labelCanvas.width = 256;
-    labelCanvas.height = 64;
+    labelCanvas.height = 72;
     const ctx = labelCanvas.getContext('2d');
-    ctx.fillStyle = 'rgba(8, 12, 22, 0.72)';
-    ctx.fillRect(16, 12, 224, 40);
-    ctx.strokeStyle = team === 0 ? '#ff4757' : '#2e9bff';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(16, 12, 224, 40);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 24px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(name, 128, 40);
-
     const spriteTex = new THREE.CanvasTexture(labelCanvas);
+
+    function drawLabel(hpVal) {
+      ctx.clearRect(0, 0, 256, 72);
+      ctx.fillStyle = 'rgba(8, 12, 22, 0.78)';
+      ctx.fillRect(14, 8, 228, 54);
+      ctx.strokeStyle = team === 0 ? '#ff4757' : '#2e9bff';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(14, 8, 228, 54);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 22px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(name, 128, 34);
+      // HP bar background & fill
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillRect(28, 44, 200, 10);
+      const pct = Math.max(0, Math.min(1, hpVal / 100));
+      ctx.fillStyle = pct > 0.35 ? '#2ed573' : '#ff4757';
+      ctx.fillRect(28, 44, Math.round(200 * pct), 10);
+      spriteTex.needsUpdate = true;
+    }
+    drawLabel(100);
+
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: spriteTex, depthTest: false }));
-    sprite.position.set(0, 2.35, 0);
-    sprite.scale.set(1.6, 0.4, 1);
+    sprite.position.set(0, 2.38, 0);
+    sprite.scale.set(1.65, 0.46, 1);
     group.add(sprite);
 
-    group.userData = { leftLeg, rightLeg };
+    group.userData = { leftLeg, rightLeg, drawLabel, lastHp: 100 };
     return group;
   }
 
@@ -667,6 +812,7 @@
         if (now >= bot.respawnAt) {
           bot.alive = true;
           bot.hp = 100;
+          if (bot.mesh.userData.drawLabel) bot.mesh.userData.drawLabel(100);
           const sp = getSpawnPoint(bot.team);
           bot.pos.set(sp.x, 0, sp.z);
           bot.mesh.visible = true;
@@ -770,7 +916,8 @@
 
   function damageBot(bot, dmg, attackerName, attackerTeam, headshot, attackerBot = null) {
     if (!bot.alive) return;
-    bot.hp -= dmg;
+    bot.hp = Math.max(0, bot.hp - dmg);
+    if (bot.mesh.userData.drawLabel) bot.mesh.userData.drawLabel(bot.hp);
     if (bot.hp <= 0) {
       bot.alive = false;
       bot.hp = 0;
@@ -841,9 +988,20 @@
 
   function interpolateRemotes(dt) {
     const alpha = Math.min(1, dt * 14);
+    const now = performance.now();
     for (const rp of remotePlayers.values()) {
+      const distMoved = rp.mesh.position.distanceTo(rp.targetPos);
       rp.mesh.position.lerp(rp.targetPos, alpha);
       rp.mesh.rotation.y = rp.targetYaw;
+      if (rp.mesh.userData.drawLabel && rp.mesh.userData.lastHp !== rp.hp) {
+        rp.mesh.userData.lastHp = rp.hp;
+        rp.mesh.userData.drawLabel(rp.hp);
+      }
+      if (rp.mesh.userData.leftLeg) {
+        const swing = distMoved > 0.03 ? Math.sin(now * 0.012) * 0.45 : 0;
+        rp.mesh.userData.leftLeg.rotation.x += (swing - rp.mesh.userData.leftLeg.rotation.x) * 0.25;
+        rp.mesh.userData.rightLeg.rotation.x += (-swing - rp.mesh.userData.rightLeg.rotation.x) * 0.25;
+      }
     }
   }
 
@@ -876,19 +1034,19 @@
     shootRaycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
     shootRaycaster.far = 120;
 
-    // Collect enemy target meshes
+    // Collect enemy target meshes (traverse nested limbs/helmet!)
     const targetMeshes = [];
     for (const bot of bots) {
       if (bot.alive && bot.team !== state.team) {
-        bot.mesh.children.forEach(ch => {
-          if (ch.userData && ch.userData.entity) targetMeshes.push(ch);
+        bot.mesh.traverse(ch => {
+          if (ch.isMesh && ch.userData && ch.userData.entity) targetMeshes.push(ch);
         });
       }
     }
     for (const rp of remotePlayers.values()) {
       if (rp.mesh.visible && rp.team !== state.team) {
-        rp.mesh.children.forEach(ch => {
-          if (ch.userData && ch.userData.entity) targetMeshes.push(ch);
+        rp.mesh.traverse(ch => {
+          if (ch.isMesh && ch.userData && ch.userData.entity) targetMeshes.push(ch);
         });
       }
     }
